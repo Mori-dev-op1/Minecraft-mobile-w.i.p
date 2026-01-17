@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>MiniCraft Mobile</title>
+
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+
+<style>
+html,body{margin:0;overflow:hidden;background:#000;touch-action:none}
+canvas{image-rendering:pixelated}
+.ui{position:fixed;inset:0;pointer-events:none}
+.btn,.pad,.slot{
+pointer-events:auto;
+background:rgba(255,255,255,.15);
+border-radius:10px;
+color:#fff;
+text-align:center;
+font-size:10px;
+}
+.btn{width:56px;height:56px;line-height:56px;position:absolute}
+#jump{right:20px;bottom:20px}
+#place{right:20px;bottom:90px}
+#break{right:20px;bottom:160px}
+.pad{left:20px;bottom:20px;width:140px;height:140px;position:absolute}
+.pad div{width:44px;height:44px;background:rgba(255,255,255,.2);position:absolute}
+#u{left:48px;top:0}#d{left:48px;bottom:0}
+#l{left:0;top:48px}#r{right:0;top:48px}
+.hotbar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:6px}
+.slot{width:40px;height:40px;line-height:40px}
+.sel{outline:2px solid #fff}
+.hud{position:absolute;top:10px;left:10px;color:#fff;font-size:12px}
+#loading{
+position:fixed;inset:0;
+background:#000;color:#fff;
+display:flex;align-items:center;justify-content:center;
+font-family:monospace;font-size:20px;z-index:10
+}
+</style>
+</head>
+<body>
+
+<div id="loading">Loading MiniCraft…</div>
+
+<canvas id="c"></canvas>
+
+<div class="ui">
+<div class="pad">
+<div id="u"></div><div id="d"></div>
+<div id="l"></div><div id="r"></div>
+</div>
+<div class="btn" id="break">BREAK</div>
+<div class="btn" id="place">PLACE</div>
+<div class="btn" id="jump">JUMP</div>
+<div class="hotbar" id="hotbar"></div>
+<div class="hud" id="hud"></div>
+</div>
+
+<script>
+/* ---------- ORIENTATION ---------- */
+addEventListener("touchstart",()=>{
+screen.orientation?.lock("landscape").catch(()=>{})
+},{once:true})
+
+/* ---------- CANVAS ---------- */
+const c=document.getElementById("c")
+const ctx=c.getContext("2d")
+ctx.imageSmoothingEnabled=false
+function resize(){c.width=innerWidth;c.height=innerHeight}
+addEventListener("resize",resize);resize()
+
+/* ---------- CONSTANTS ---------- */
+const T=16,S=4,G=.45,WATER=22
+const AIR=0,GRASS=1,DIRT=2,STONE=3,SAND=4,WAT=5,WOOD=6,LEAF=7,TORCH=8
+
+/* ---------- UTIL ---------- */
+const clamp=(v,min,max)=>v<min?min:v>max?max:v
+const vibrate=ms=>navigator.vibrate&&navigator.vibrate(ms)
+
+/* ---------- AUDIO ---------- */
+const ac=new AudioContext()
+const snd=(f,d)=>{
+const o=ac.createOscillator(),g=ac.createGain()
+o.frequency.value=f;g.gain.value=.1
+o.connect(g);g.connect(ac.destination)
+o.start();o.stop(ac.currentTime+d)
+}
+
+/* ---------- INPUT ---------- */
+const I={}
+;["u","d","l","r","jump","place","break"].forEach(k=>{
+I[k]=0
+document.getElementById(k)?.addEventListener("touchstart",e=>{e.preventDefault();I[k]=1})
+document.getElementById(k)?.addEventListener("touchend",e=>{e.preventDefault();I[k]=0})
+})
+
+/* ---------- NOISE ---------- */
+const rnd=n=>Math.sin(n*9999)*9999%1
+const noise=(x,y)=>rnd(x*13.1+y*17.7)
+
+/* ---------- WORLD STORAGE ---------- */
+const chunks=JSON.parse(localStorage.world||"{}")
+
+function gb(x,y){
+const cx=Math.floor(x/16),cy=Math.floor(y/16),k=cx+","+cy
+if(!chunks[k])gen(cx,cy)
+return chunks[k][(x%16+16)%16][(y%16+16)%16]
+}
+function sb(x,y,v){
+const cx=Math.floor(x/16),cy=Math.floor(y/16),k=cx+","+cy
+if(!chunks[k])gen(cx,cy)
+chunks[k][(x%16+16)%16][(y%16+16)%16]=v
+localStorage.world=JSON.stringify(chunks)
+}
+
+/* ---------- GENERATION ---------- */
+function gen(cx,cy){
+const ch=[...Array(16)].map(()=>Array(16).fill(AIR))
+for(let x=0;x<16;x++){
+const wx=cx*16+x
+const h=Math.floor(noise(wx,0)*10)+WATER
+for(let y=0;y<16;y++){
+const wy=cy*16+y
+if(wy>h){
+ch[x][y]=STONE
+if(wy<h+3)ch[x][y]=DIRT
+if(wy===h)ch[x][y]=GRASS
+}
+if(wy>h+4&&noise(wx,wy)>.7)ch[x][y]=AIR
+if(wy>=WATER&&wy<h)ch[x][y]=WAT
+}
+if(noise(wx,5)>.8&&h>WATER+2){
+for(let t=1;t<4;t++)ch[x][(h-t)%16]=WOOD
+ch[x][(h-4)%16]=LEAF
+}
+}
+chunks[cx+","+cy]=ch
+}
+
+/* ---------- PLAYER ---------- */
+const P=JSON.parse(localStorage.player||"{}")
+Object.assign(P,{
+x:P.x||0,y:P.y||0,vx:0,vy:0,
+lx:1,ly:0,hp:P.hp||20,hunger:P.hunger||20,g:0
+})
+
+/* ---------- INVENTORY ---------- */
+const items=[DIRT,STONE,WOOD,TORCH,SAND]
+let sel=0
+const hb=document.getElementById("hotbar")
+items.forEach((_,i)=>{
+const s=document.createElement("div")
+s.className="slot"+(i==0?" sel":"")
+s.textContent=i+1
+s.onclick=()=>{sel=i;upd()}
+hb.appendChild(s)
+})
+const upd=()=>[...hb.children].forEach((e,i)=>e.classList.toggle("sel",i==sel))
+upd()
+
+/* ---------- MOB ---------- */
+const mobs=[{x:5,y:5,v:1,hp:5}]
+
+/* ---------- SWIPE LOOK ---------- */
+let sw=null
+c.addEventListener("touchstart",e=>sw={x:e.touches[0].clientX,y:e.touches[0].clientY})
+c.addEventListener("touchend",e=>{
+if(!sw)return
+P.lx=-Math.sign(e.changedTouches[0].clientX-sw.x||1)
+P.ly=-Math.sign(e.changedTouches[0].clientY-sw.y||0)
+sw=null
+})
+
+/* ---------- LOOP ---------- */
+let last=0,time=0
+requestAnimationFrame(function loop(t){
+if(t-last<16)return requestAnimationFrame(loop)
+last=t;time++
+update();draw()
+requestAnimationFrame(loop)
+})
+
+/* ---------- UPDATE ---------- */
+const solid=b=>b&&b!==WAT
+const hit=(x,y)=>solid(gb(x|0,y|0))
+
+function update(){
+P.vx=clamp((I.l?-1:0)+(I.r?1:0),-1,1)
+P.vy=clamp(P.vy+G,-12,12)
+
+if(I.jump&&P.g){P.vy=-8;P.g=0;snd(400,.1);vibrate(30)}
+
+let nx=P.x+P.vx*.15
+if(!hit(nx,P.y))P.x=nx
+
+let ny=P.y+P.vy*.15
+if(!hit(P.x,ny)){P.y=ny;P.g=0}else{P.vy=0;P.g=1}
+
+if(I.break){
+const x=P.x+P.lx,y=P.y+P.ly
+if(gb(x|0,y|0)){sb(x|0,y|0,AIR);snd(200,.05);vibrate(20)}
+}
+if(I.place){
+const x=P.x+P.lx,y=P.y+P.ly
+if(!gb(x|0,y|0)){sb(x|0,y|0,items[sel]);snd(300,.05);vibrate(10)}
+}
+
+/* MOB AI */
+mobs.forEach(m=>{
+const dx=P.x-m.x
+if(Math.abs(dx)<5)m.v=Math.sign(dx)*.5
+m.x+=m.v*.05
+if(hit(m.x+m.v*.2,m.y))m.v*=-1
+if(Math.abs(m.x-P.x)<.5&&Math.abs(m.y-P.y)<.5){
+P.hp--;snd(150,.05);vibrate([20,30,20])
+}
+})
+
+/* HUNGER */
+if(time%300===0)P.hunger--
+if(P.hunger<=0)P.hp--
+
+if(P.hp<=0){
+P.x=0;P.y=0;P.hp=20;P.hunger=20
+}
+
+/* SAVE */
+localStorage.player=JSON.stringify(P)
+}
+
+/* ---------- DRAW ---------- */
+function draw(){
+ctx.clearRect(0,0,c.width,c.height)
+ctx.save();ctx.scale(S,S)
+
+const camX=P.x*T-c.width/S/2
+const camY=P.y*T-c.height/S/2
+const night=(Math.sin(time/600)+1)/2
+
+for(let i=-14;i<14;i++)for(let j=-10;j<10;j++){
+const bx=(camX/T|0)+i,by=(camY/T|0)+j,b=gb(bx,by)
+if(!b)continue
+ctx.fillStyle=["","#3c5","#964","#888","#edc","#39f","#864","#4a2","#ff6"][b]
+ctx.fillRect(bx*T-camX,by*T-camY,T,T)
+}
+
+ctx.fillStyle=`rgba(0,0,40,${night*.5})`
+ctx.fillRect(0,0,c.width/S,c.height/S)
+
+ctx.fillStyle="#ff0"
+ctx.fillRect(P.x*T-camX,P.y*T-camY,T,T)
+
+mobs.forEach(m=>{
+ctx.fillStyle="#f44"
+ctx.fillRect(m.x*T-camX,m.y*T-camY,T,T)
+})
+
+ctx.restore()
+document.getElementById("hud").textContent=`HP:${P.hp} Hunger:${P.hunger}`
+}
+
+/* ---------- LOADING ---------- */
+window.addEventListener("load",()=>{
+document.getElementById("loading").style.display="none"
+})
+
+/* ---------- SERVICE WORKER ---------- */
+if("serviceWorker"in navigator){
+navigator.serviceWorker.register("sw.js")
+}
+</script>
+</body>
+</html>
